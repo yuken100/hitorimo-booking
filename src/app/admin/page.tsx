@@ -27,6 +27,8 @@ interface Slot {
   startTime: string;
   endTime: string;
   status: string;
+  bufferMinutes: number;
+  blocked: boolean;
   bookings: Booking[];
 }
 
@@ -114,6 +116,7 @@ export default function AdminPage() {
   const [weekdays, setWeekdays] = useState<number[]>([1, 2, 3, 4, 5]);
   const [times, setTimes] = useState<string[]>([]);
   const [duration, setDuration] = useState(60);
+  const [buffer, setBuffer] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
 
   const loadSlots = async () => {
@@ -202,7 +205,7 @@ export default function AdminPage() {
     const res = await fetch('/api/admin/slots', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dates, times, duration }),
+      body: JSON.stringify({ dates, times, duration, buffer }),
     });
     const data = await res.json();
     setBusy(false);
@@ -518,6 +521,24 @@ export default function AdminPage() {
           </select>
         </label>
 
+        <label className="block text-sm font-bold text-ink mb-1">
+          予約が入ったら、終了後に空ける時間（休憩）
+          <select
+            value={buffer}
+            onChange={(e) => setBuffer(Number(e.target.value))}
+            className="mt-1 block px-3 py-2 border-2 border-ink rounded bg-paper"
+          >
+            <option value={0}>なし</option>
+            <option value={15}>15分</option>
+            <option value={30}>30分</option>
+            <option value={45}>45分</option>
+            <option value={60}>60分</option>
+          </select>
+        </label>
+        <p className="text-xs text-muted mb-4">
+          例：9:30〜10:00の枠（休憩30分）に予約が入ると、10:30より前に始まる枠は自動で受付停止になります。予約が取り消されると、元に戻ります。
+        </p>
+
         <button
           type="button"
           onClick={handleCreate}
@@ -585,8 +606,11 @@ export default function AdminPage() {
                                 booking ? 'bg-ink text-paper' : 'bg-soft text-ink'
                               }`}
                             >
-                              {booking ? '予約あり' : '空き'}
+                              {booking ? '予約あり' : slot.blocked ? '受付停止（前後の予約の休憩）' : '空き'}
                             </span>
+                            {slot.bufferMinutes > 0 && (
+                              <span className="ml-2 text-xs font-normal text-muted">休憩{slot.bufferMinutes}分</span>
+                            )}
                           </p>
                           {booking && (
                             <div>

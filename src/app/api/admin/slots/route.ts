@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { isAdmin, unauthorized } from '@/lib/adminAuth';
+import { BUFFER_OPTIONS, overlapsWithBuffer } from '@/lib/slots';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +23,11 @@ export async function GET(request: NextRequest) {
     },
     orderBy: { startTime: 'asc' },
   });
-  return NextResponse.json(slots);
+  // 空き枠でも、予約済みの枠の休憩時間とぶつかるものは、予約ページに出ない（受付停止中）
+  const booked = slots.filter((s) => s.status === 'FULL');
+  return NextResponse.json(
+    slots.map((s) => ({ ...s, blocked: s.status === 'OPEN' && booked.some((b) => overlapsWithBuffer(s, b)) }))
+  );
 }
 
 export async function POST(request: NextRequest) {
@@ -32,11 +37,13 @@ export async function POST(request: NextRequest) {
   const dates: unknown = body.dates;
   const times: unknown = body.times;
   const duration = Number(body.duration);
+  const buffer = Number(body.buffer ?? 0);
 
   if (
     !Array.isArray(dates) || !dates.every((d) => typeof d === 'string' && DATE_RE.test(d)) ||
     !Array.isArray(times) || !times.every((t) => typeof t === 'string' && TIME_RE.test(t)) ||
-    ![30, 60, 90, 120].includes(duration)
+    ![30, 60, 90, 120].includes(duration) ||
+    !BUFFER_OPTIONS.includes(buffer)
   ) {
     return NextResponse.json({ error: '入力内容を確認してください' }, { status: 400 });
   }
@@ -66,13 +73,13 @@ export async function POST(request: NextRequest) {
   const occupied = existing.map((s) => ({ start: s.startTime.getTime(), end: s.endTime.getTime() }));
   const overlaps = (start: number, end: number) => occupied.some((o) => start < o.end && end > o.start);
 
-  const toCreate: { startTime: Date; endTime: Date; status: string }[] = [];
+  const toCreate: { startTime: Date; endTime: Date; status: string; bufferMinutes: number }[] = [];
   for (const start of sorted) {
     const s = start.getTime();
     const e = s + durationMs;
     if (overlaps(s, e)) continue;
     occupied.push({ start: s, end: e });
-    toCreate.push({ startTime: start, endTime: new Date(e), status: 'OPEN' });
+    toCreate.push({ startTime: start, endTime: new Date(e), status: 'OPEN', bufferMinutes: buffer });
   }
 
   const result = await prisma.slot.createMany({ data: toCreate });

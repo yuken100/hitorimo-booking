@@ -1,6 +1,8 @@
 import { randomBytes } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { bookedNear, overlapsWithBuffer } from '@/lib/slots';
 import { LEAD_MS } from '@/lib/config';
 import { EMAIL_RE, clientHashOf } from '@/lib/client';
 import { sendAdminNotificationEmail, sendBookingConfirmationEmail } from '@/lib/email';
@@ -66,14 +68,22 @@ export async function POST(request: NextRequest) {
 
     const cancelToken = randomBytes(24).toString('base64url');
 
-    // 枠の確保と予約作成を同時に行い、二重予約と受付終了後の予約を防ぐ
+    // 枠の確保と予約作成を同時に行い、二重予約・受付終了後の予約・休憩時間とぶつかる予約を防ぐ。
+    // Serializable にして、同時に入った隣り合う予約の両方が通らないようにする
     const booking = await prisma.$transaction(async (tx) => {
+      const slot = await tx.slot.findFirst({
+        where: { id: slotId, status: 'OPEN', startTime: { gte: new Date(Date.now() + LEAD_MS) } },
+      });
+      if (!slot) return null;
+
+      const booked = await tx.slot.findMany({
+        where: bookedNear(slot.startTime, slot.endTime),
+        select: { startTime: true, endTime: true, bufferMinutes: true },
+      });
+      if (booked.some((b) => overlapsWithBuffer(slot, b))) return null;
+
       const claimed = await tx.slot.updateMany({
-        where: {
-          id: slotId,
-          status: 'OPEN',
-          startTime: { gte: new Date(Date.now() + LEAD_MS) },
-        },
+        where: { id: slotId, status: 'OPEN' },
         data: { status: 'FULL' },
       });
       if (claimed.count === 0) return null;
@@ -92,7 +102,7 @@ export async function POST(request: NextRequest) {
         },
         include: { slot: true },
       });
-    });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 
     if (!booking) {
       return NextResponse.json(
@@ -121,6 +131,13 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({ id: booking.id }, { status: 201 });
   } catch (error) {
+    // 同時に入った予約とぶつかった（Serializable の衝突）
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2034') {
+      return NextResponse.json(
+        { error: 'この日時はすでに予約が入ったか、受付を終了しました。別の日時をお選びください。' },
+        { status: 409 }
+      );
+    }
     console.error('Error booking slot:', error);
     return NextResponse.json({ error: '予約できませんでした。時間をおいて、もう一度お試しください。' }, { status: 500 });
   }

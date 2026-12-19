@@ -16,6 +16,7 @@ model Slot {
   startTime DateTime
   endTime   DateTime
   status    String   @default("OPEN") // OPEN, FULL, CANCELLED
+  bufferMinutes Int  @default(0) // 予約が入ったとき、終了後に空ける休憩時間（分）
   bookings  Booking[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
